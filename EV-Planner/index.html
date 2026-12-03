@@ -1,0 +1,117 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Voltway · EV planner</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"><style>
+*{box-sizing:border-box}body{margin:0;background:#101c20;color:#f1f5ee;font:16px system-ui,sans-serif}header{height:76px;border-bottom:1px solid #374747;display:flex;align-items:center;padding:0 5vw;gap:12px}header b{font-size:24px;letter-spacing:-1px}header strong{background:#bef172;color:#183322;padding:6px 12px;border-radius:12px;font-size:23px}header small{margin-left:auto;color:#c3cec9}main{max-width:1400px;margin:auto;padding:30px 4vw;display:grid;grid-template-columns:minmax(280px,340px) 1fr;gap:28px}aside,article{background:#19292d;border:1px solid #37484b;border-radius:18px;padding:24px}h1{font-size:34px;letter-spacing:-1.7px;margin:18px 0}h2{font-size:20px;margin:0 0 12px}nav{display:flex;gap:8px}button,input,select{font:inherit;border-radius:8px}button{cursor:pointer;border:0;padding:10px 14px;background:#304248;color:#fff}nav button[aria-pressed=true],button.action{background:#c6ee88;color:#152318}label{display:block;color:#bed0ce;margin:15px 0}select,input{display:block;margin-top:6px;background:#112025;color:#fff;border:1px solid #4c6060;width:100%;padding:11px}button.action{font-weight:700;width:100%;margin:8px 0}p,li{color:#ccd7d3;line-height:1.55}figure{margin:0;border:1px solid #415854;border-radius:16px;overflow:hidden;background-color:#233a37;background-image:linear-gradient(#324944 1px,transparent 1px),linear-gradient(90deg,#324944 1px,transparent 1px);background-size:32px 32px}figcaption{padding:16px 20px;font-size:14px;color:#d7e8df;background:#203330}#map{display:block;width:100%;max-height:55vh}#map text{font:13px system-ui;fill:white;paint-order:stroke;stroke:#223833;stroke-width:4px}article{margin-top:16px}.metrics{font-size:24px;font-weight:650;color:#d2f59d}ol{padding-left:22px}footer{font-size:13px;color:#a9bdb5;margin-top:18px}@media(max-width:760px){main{grid-template-columns:1fr}header{height:58px}#map{min-height:260px}}
+#journey a{color:#b8dafa}#journey details{padding:8px 0;border-bottom:1px solid #405456}#journey summary{cursor:pointer}#journey details p{font-size:14px;margin:6px 0}</style>
+<header><strong>ϟ</strong><b>Voltway</b><small>India · EV planning simulator</small></header>
+<main><aside><nav><button id="tripTab" aria-pressed="true">Trip planner</button><button id="siteTab" aria-pressed="false">Station sites</button></nav>
+<form id="tripForm"><h1>Plan your trip</h1><label>From<select id="start"></select></label><label>To<select id="end"></select></label><label>Full-charge range (km)<input id="range" value="400" type="number" min="1" max="400" required></label><label>Starting battery (%)<input id="pct" value="80" type="number" min="0" max="100" required></label><label>Optimize for<select id="objective"><option value="0">Fastest trip</option><option value="1">Shortest battery-feasible distance</option><option value="2">Lowest estimated energy</option></select></label><button class="action">Plan trip →</button></form>
+<form id="siteForm" hidden><h1>Place stations</h1><p>Select installations that serve the most estimated daily visits within your budget.</p><label>Installation budget (₹ lakh)<input id="budget" value="10" min="0" max="30" type="number" required></label><button class="action">Select sites →</button></form><article aria-live="polite" id="result">Loading network…</article><article id="journey"><h2>Charging along your journey</h2><label>Vehicle connector<select id="plug"><option value="">All connectors</option></select></label><p id="chargeSummary" role="status">Loading station records…</p><div id="stopList"></div><footer>National locations: <a href="https://ev.reclaim.city">EV Charge India</a> (ODbL). Additional records © <a href="https://openchargemap.org">Open Charge Map Contributors</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></footer></article><footer>Illustrative distances, chargers and demand. Works offline.</footer></aside>
+<section><div id="geoPanel"><figure><figcaption>India map · blue line shows the simulated city sequence</figcaption><div id="geo" style="height:420px;color:#16291d"></div></figure>
+<p><button id="india">View India</button> <button id="corridor">City network</button></p>
+<details><summary>Find charging stations from Open Charge Map</summary><label>API key <input id="ocmKey" type="password" autocomplete="off"></label><p>Pan to an Indian city, then search within 50 km of the map centre. <a style="color:#a3caff" href="https://openchargemap.org/site/profile/applications" target="_blank" rel="noopener">Get an API key</a></p><button id="lookup" disabled>Search this area</button><p role="status" id="stationStatus"></p></details></div><p id="tileStatus" role="status"></p><details><summary>Offline corridor diagram</summary><figure><figcaption>Corridor network &nbsp; · &nbsp; Green dots indicate existing chargers</figcaption><svg id="map" viewBox="30 0 560 400" aria-label="Schematic Indian road network" role="img"></svg></figure></details></section></main>
+<script src="/national-stations.js"></script><script src="/journey.js"></script><script>
+const el=id=>document.getElementById(id);
+let cities,roads,revision=0;
+let coords=[];
+let geo,tripLayer,stations,journeyLayer,lastSteps=[],lastSites=[];
+function paintGeo(){
+ if(!geo||!cities)return;
+ tripLayer.clearLayers();
+ const path=lastSteps.map(s=>coords[s.city]);
+ if(path.length)geo.fitBounds(path,{padding:[24,24],maxZoom:10});
+ if(path.length>1)L.polyline(path,{color:'#235fc4',weight:5}).addTo(tripLayer);
+ cities.forEach(([name],i)=>L.circleMarker(coords[i],{radius:6,color:'#19354a',fillColor:lastSites.includes(name)?'#ffaa28':'#afc7e8',fillOpacity:1}).bindTooltip(name).addTo(tripLayer));
+}
+function startMap(){
+ geo=L.map('geo',{preferCanvas:true}).setView([23,80],5);
+ const tiles=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'}).addTo(geo);
+ tiles.on('tileerror',()=>el('tileStatus').textContent='Some map tiles could not load. The corridor diagram below works offline.');
+ tripLayer=L.layerGroup().addTo(geo);journeyLayer=L.layerGroup().addTo(geo);showJourneyPins();stations=L.layerGroup().addTo(geo);paintGeo();
+ el('india').onclick=()=>geo.fitBounds([[8,68],[37,97]]);
+ el('corridor').onclick=()=>geo.fitBounds(coords,{padding:[24,24]});
+ el('lookup').disabled=false;
+}
+async function findStations(){
+ const key=el('ocmKey').value.trim(),status=el('stationStatus');
+ if(!key){status.textContent='Enter your Open Charge Map API key first.';return}
+ const center=geo.getCenter();
+ const params=new URLSearchParams({countrycode:'IN',latitude:center.lat,longitude:center.lng,distance:50,distanceunit:'KM',maxresults:100,opendata:'true',output:'json'});
+ el('lookup').disabled=true;status.textContent='Looking up stations…';
+ try{
+ const response=await fetch('https://api.openchargemap.io/v3/poi/?'+params,{headers:{'X-API-Key':key}});
+ if(!response.ok)throw Error('Open Charge Map returned HTTP '+response.status);
+ const rows=await response.json();if(!Array.isArray(rows))throw Error('Unexpected station response');
+ stations.clearLayers();let count=0;
+ for(const row of rows){
+ const a=row.AddressInfo;if(!a||!Number.isFinite(a.Latitude)||!Number.isFinite(a.Longitude))continue;
+ const label=document.createElement('div');label.textContent=[a.Title,a.AddressLine1,row.DataProvider?.Title,'Open Charge Map'].filter(Boolean).join(' · ');
+ L.circleMarker([a.Latitude,a.Longitude],{radius:7,color:'#154e31',fillColor:'#44df85',fillOpacity:1}).bindPopup(label).addTo(stations);count++;
+ }
+ status.textContent=count+' station records within 50 km of the search centre (up to 100).';
+ }catch(error){status.textContent='Lookup failed. Check your key and internet connection. '+error.message}
+ finally{el('lookup').disabled=false}
+}
+el('lookup').onclick=findStations;
+const loader=document.createElement('script');loader.src='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js';
+function mapFallback(){
+ el('geoPanel').hidden=true;
+ el('map').closest('details').open=true;
+ el('tileStatus').textContent='Showing the offline corridor diagram.';
+ geo=null;
+}
+loader.onload=()=>{try{startMap()}catch{mapFallback()}};loader.onerror=()=>{el('geoPanel').hidden=true;el('map').closest('details').open=true;el('tileStatus').textContent='Online map unavailable. Showing the offline corridor diagram.'};document.head.append(loader);
+
+async function api(path){
+ let response;
+ try{response=await fetch('/api/'+path,{cache:'no-store'})}
+ catch{throw Error('Cannot reach the local planner. Keep its terminal running, then try again.')}
+ if(!response.ok)throw Error('Local planner returned HTTP '+response.status+'.');
+ try{return await response.json()}catch{throw Error('Unexpected server response. Open http://127.0.0.1:8765 in Safari.')}
+}
+function draw(steps=[],sites=[]){
+ lastSteps=steps;lastSites=sites;try{paintGeo()}catch{mapFallback()}
+ const svg=el('map');svg.replaceChildren();
+ function shape(type,attrs,content){const e=document.createElementNS('http://www.w3.org/2000/svg',type);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);if(content)e.textContent=content;svg.append(e)}
+ function line(a,b,color,width){shape('line',{x1:cities[a][1],y1:cities[a][2],x2:cities[b][1],y2:cities[b][2],stroke:color,'stroke-width':width,'stroke-linecap':'round'})}
+ for(const [a,b] of roads)line(a,b,'#658079',3);
+ steps.slice(1).forEach((s,i)=>line(steps[i].city,s.city,'#a3caff',6));
+ cities.forEach(([name,x,y,charger])=>{if(sites.includes(name))shape('circle',{cx:x,cy:y,r:13,fill:'none',stroke:'#ffcf75','stroke-width':3});shape('circle',{cx:x,cy:y,r:6,fill:charger?'#a9eb86':'#ddd',stroke:'#17312a','stroke-width':2});if(steps.some(s=>s.city===i)||sites.includes(name))shape('text',{x:x+10,y:y-9},name)})
+}
+let updateTimer;
+function schedulePlan(site){
+ cancelJourney();
+ clearTimeout(updateTimer);
+ revision++;
+ const form=el(site?'siteForm':'tripForm');
+ if(!form.checkValidity()){
+  el('result').textContent=site?'Enter a whole-number budget from 0 to 30 lakh.':'Enter a range from 1 to 400 km and a battery percentage from 0 to 100, both in whole numbers.';
+  draw();
+  return;
+ }
+ el('result').textContent='Calculating…';
+ updateTimer=setTimeout(()=>run(site),250);
+}
+async function run(site){
+ clearTimeout(updateTimer);
+ cancelJourney();el("journey").hidden=site;
+ if(!el(site?'siteForm':'tripForm').checkValidity()){schedulePlan(site);return;}
+ const id=++revision,out=el('result');try{
+ const data=await api(site?'sites/'+el('budget').value:['trip',...['start','end','range','pct','objective'].map(k=>el(k).value)].join('/'));
+ if(id!==revision)return;
+ try{draw(data.steps,data.sites)}catch{el('tileStatus').textContent='Map drawing failed. Your calculation is shown beside the form.'}
+ out.replaceChildren();
+ function add(tag,value,cls){const e=document.createElement(tag);e.textContent=value;if(cls)e.className=cls;out.append(e);return e}
+ if(!site)loadJourney();
+ if(data.error){add('h2','Planning result');add('p',data.error);return}
+ if(site){add('h2','Recommended installations');add('div','₹'+data.spent+' lakh · '+data.score+' estimated visits/day','metrics');add('p',data.sites.join(' + ')||'No installation fits this budget.');return}
+ add('h2','Simulated trip overview');add('div',data.km+' km · '+Math.floor(data.minutes/60)+' h '+data.minutes%60+' min','metrics');
+ add('p',data.kWh.toFixed(2)+' kWh estimated · '+data.stops+' recharge(s). Model: 0.18 kWh/km + 0.5 kWh per charging session.');
+ const list=add('ol','');data.steps.forEach(s=>{const li=document.createElement('li');li.textContent=(s.charge?'Recharge at ':'')+s.name+' · '+s.remaining+' km range';list.append(li)})
+ }catch(error){if(id===revision)out.textContent=error.message}}
+function mode(site){el('tripForm').hidden=site;el('siteForm').hidden=!site;el('tripTab').setAttribute('aria-pressed',!site);el('siteTab').setAttribute('aria-pressed',site);run(site)}
+(async()=>{try{({cities,roads}=await api('network'));coords=cities.map(c=>c.slice(4,6));const sorted=cities.map(([name],i)=>({name,i})).sort((a,b)=>a.name.localeCompare(b.name));for(const k of ['start','end'])sorted.forEach(({name,i})=>el(k).add(new Option(name,i)));el('start').value=0;el('end').value=5;
+ for(const [tab,form,site] of [['tripTab','tripForm',false],['siteTab','siteForm',true]]){el(tab).onclick=()=>mode(site);
+ el(form).addEventListener('input',()=>schedulePlan(site));
+ el(form).addEventListener('change',()=>schedulePlan(site));el(form).onsubmit=e=>{e.preventDefault();run(site)}}run(false)
+ }catch{el('result').textContent='Open this page through make gui to connect to the C engine.'}})();
+</script></html>
